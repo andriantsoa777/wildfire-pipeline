@@ -42,6 +42,9 @@ avec `kagglehub`, par la commande du pipeline (TP2) ; il est rangé dans
   1er septembre 2025 au 9 décembre 2026, téléchargée le 11 décembre 2026 depuis le
   serveur THREDDS de gridMET, en entiers « compactés » tels que l'API les renvoie.
 
+Ces copies se refont avec `uv run python -m wildfire_pipeline.freeze sample` (il faut le
+fichier Kaggle) et `uv run python -m wildfire_pipeline.freeze weather` (réseau).
+
 Avec la copie figée, la table produite contient **1 997 séquences** (3 retirées : répétées ou
 avec un jour manquant), dont **565 départs de feu** (28,3 %), du 3 mars 2014 au 27 janvier
 2025. Avec le fichier complet : **126 442 séquences**, 26,5 % de départs de feu, du 1er mars
@@ -133,6 +136,47 @@ DATA_DIR=/chemin/vers/data uv run python -c "from wildfire_pipeline.config impor
 Sous PowerShell : `$env:DATA_DIR = 'C:\chemin\vers\data'`, puis la commande Python.
 `load_config` refuse un jour de référence en dehors de la séquence (`ValueError`).
 
+## Pipeline complet (TP2)
+
+```text
+ingest -> validate -> transform -> validate -> save
+```
+
+Deux tables, deux commandes :
+
+```bash
+# table d'apprentissage : data/processed/sequences.parquet
+uv run python -m wildfire_pipeline.pipeline sequences --source frozen   # 2 000 séquences, sans réseau
+uv run python -m wildfire_pipeline.pipeline sequences --source kaggle   # fichier complet (1,1 Go la 1re fois)
+
+# météo quotidienne des 8 sites surveillés : data/processed/sites_daily.parquet
+uv run python -m wildfire_pipeline.pipeline weather --source frozen            # copie figée
+uv run python -m wildfire_pipeline.pipeline weather --source api --days 10     # API gridMET
+```
+
+- `ingest.py` lit la copie figée, télécharge le fichier Kaggle (`kagglehub`) ou interroge
+  le serveur THREDDS de gridMET (une requête par variable et par site, `timeout=60`,
+  `raise_for_status()`, pause de 0,2 s entre deux requêtes). Le fichier Kaggle est lu par
+  morceaux de 20 000 séquences (1,5 million de lignes) pour tenir en mémoire.
+- `validate.py` contient quatre schémas pandera : jours bruts Kaggle, table des séquences,
+  réponse brute de gridMET, table quotidienne des sites (`strict=True`, `lazy=True`).
+- `pipeline.py` enchaîne les étapes, écrit une ligne de log par étape avec un nombre de lignes
+  et quitte avec le code 1, **sans rien enregistrer**, si une validation échoue.
+- La table des séquences est **reconstruite** à chaque exécution (le fichier Kaggle est
+  fixe) ; la table des sites est **fusionnée** avec l'existante : un jour déjà présent est
+  remplacé par sa nouvelle valeur, jamais dupliqué. Les deux commandes peuvent donc être
+  relancées sans risque.
+
+Journal de la commande sur le fichier complet (24 s) :
+
+```text
+INFO ingest: 9509925 daily rows (source=kaggle)
+INFO validate: raw daily rows are valid
+INFO transform: 126799 sequences built, 126442 kept (357 repeated or with missing weather), 26.5% ignitions, 2014-03-01 -> 2025-03-29
+INFO validate: sequences table is valid
+INFO save: 126442 rows written to .../data/processed/sequences.parquet
+```
+
 ## Construire la table d'apprentissage à la main (TP1)
 
 Depuis la racine, avec les fonctions du paquet (macOS/Linux) :
@@ -182,6 +226,22 @@ refusée (`ValueError`), car elle signifierait que les blocs sont mal découpés
 répétée (même lieu, même jour de référence) n'est gardée qu'une fois ; une séquence avec un
 jour manquant est retirée (une pluie inconnue n'est pas un jour sec).
 
+### Colonnes de `sites_daily.parquet`
+
+| Colonne | Signification | Unité |
+| --- | --- | --- |
+| `site` | nom du site surveillé (`config.toml`) | texte |
+| `date` | jour gridMET | date |
+| `latitude`, `longitude` | coordonnées demandées à l'API | degrés |
+| `pr`, `rmax`, …, `vpd` (15) | mêmes variables que l'apprentissage, décompactées | mêmes unités, températures en °C |
+
+gridMET renvoie des entiers : chaque valeur est décompactée (`valeur × échelle + décalage`,
+par exemple `tmmx = 816 × 0,1 + 220 = 301,6 K = 28,5 °C`), `32767` devient une valeur
+manquante. Une ligne Kaggle a été comparée à l'API pour le même lieu et le même jour : mêmes
+valeurs. `transform.site_features` calcule ensuite, pour chaque site et chaque jour qui a ses
+30 jours précédents sans trou, **exactement les 46 variables de l'apprentissage**
+(`test_site_features_are_the_features_of_training`).
+
 ## Vérifications
 
 ```bash
@@ -208,6 +268,10 @@ config.toml                          paramètres sans secrets
 pyproject.toml / uv.lock             dépendances et versions
 src/wildfire_pipeline/config.py      chargement de la configuration
 src/wildfire_pipeline/transform.py   nettoyage et variables, sans effets de bord
+src/wildfire_pipeline/ingest.py      copie figée, Kaggle ou API gridMET
+src/wildfire_pipeline/validate.py    schémas pandera
+src/wildfire_pipeline/pipeline.py    commande unique du pipeline
+src/wildfire_pipeline/freeze.py      refaire les copies figées
 tests/                               un fichier de tests par module
 notebooks/messy_notebook.ipynb       notebook d'origine, archive pédagogique (imports et chemin corrigés)
 notebooks/exploration.ipynb          exploration utilisant les fonctions du paquet
@@ -273,6 +337,7 @@ ne l'a pas installé ; un succès sur ma machine ne rend pas le travail reproduc
 Les dépendances du projet au TP1 sont `pandas` (bornée sous 3, car Evidently au TP6 ne la
 supporte pas encore), `pyarrow`, `requests`, `pandera` et `matplotlib`. Le groupe `dev`
 contient `pytest`, `ruff` et `jupyterlab` ; `requires-python = ">=3.11"`.
+`kagglehub` a été ajouté au TP2 (téléchargement du fichier Kaggle).
 
 ### Question 3 : pourquoi `path.parent / data_dir` ?
 
@@ -317,6 +382,106 @@ le même résultat, et on peut la rappeler autant de fois qu'on veut
   `test_no_information_from_after_the_reference_day_enters_the_features` et
   `test_label_before_the_reference_day_is_refused` garantissent qu'aucune information
   postérieure au jour de référence n'entre dans les variables.
+
+## TP2 : réponses
+
+### Question 1 : les versions d'une donnée
+
+L'équivalent de la colonne `nature` d'ODRÉ est le **statut de publication de gridMET** :
+
+- *early* : calculé le lendemain à partir d'observations encore incomplètes ;
+- *provisional* : recalculé quelques jours plus tard, avec davantage de stations ;
+- *permanent* : version définitive, environ deux mois après.
+
+Pour un rapport, la version **permanente** est la plus fiable. Une ligne Kaggle comparée à
+l'API pour le même lieu et le même jour donne aujourd'hui exactement les mêmes valeurs (`erc` 54 et 56, `tmmx` 816
+compacté, soit 301,6 K).
+
+### Question 2 : valeurs manquantes des derniers jours
+
+gridMET est construit à partir d'observations et de réanalyses qui arrivent avec retard :
+le 11 décembre, le dernier jour disponible était le 9 décembre, et un jour récent peut encore
+manquer pour une variable. Dans `clean_gridmet`, la ligne
+`df[column] = packed.mask(packed == MISSING_CODE) * scale + offset` transforme le code
+`32767` en valeur manquante ; ensuite `site_features` ne calcule les variables d'un jour que
+si ses 30 jours précédents sont complets. Dans le fichier Kaggle, `finalize_sequences` retire
+de même les 343 séquences contenant un jour à `32767`.
+
+### Question 3 : choisir les plages
+
+Les plages de `validate.CLEAN_RANGES` ont été choisies à partir des extrêmes des 9,5 millions
+de jours du fichier, avec une marge (par exemple `tmmx` de −50 à 60 °C pour des extrêmes de
+−31 et 51 °C ; `pr` de 0 à 600 mm pour un maximum de 528). Trop étroite (par exemple `tmmx`
+de 0 à 40 °C), une plage rejetterait de vraies journées de froid ou de canicule et bloquerait
+le pipeline pour rien. Trop large (par exemple −1 000 à 1 000), elle laisserait passer les
+erreurs que l'on veut attraper : une température restée en kelvins (`300`), une valeur restée
+compactée (`816`), ou le code `32767`.
+
+### Question 4 : `strict=True`
+
+Si Kaggle ajoute ou renomme une colonne, ou si l'API change le nom d'une variable, la
+validation échoue immédiatement au lieu de laisser une colonne non décrite arriver dans la
+table (ou une colonne attendue disparaître). Pour un projet de classification, c'est aussi la
+protection contre la fuite : la table finale ne peut contenir que les 46 variables décrites,
+la cible et la clé ; une colonne calculée sur les jours d'après le jour de référence, ou
+l'étiquette sous un autre nom, est refusée
+(`test_a_column_from_after_the_reference_day_is_rejected`).
+
+### Question 5 : Parquet plutôt que CSV
+
+`pd.read_parquet(...).dtypes` donne `date_ref` en `datetime64[ns]`, `ignition` en `int64` et
+les variables en `float64`. Relu depuis un CSV, `date_ref` revient en `object` (texte) : il
+faut reparser les dates, et une colonne de nombres pourrait revenir en texte. Parquet garde
+les types et il est bien plus compact : **13,2 Mo** pour la table complète, contre
+**80,6 Mo** en CSV.
+
+### Question 6 : ce que montrent les comptes de lignes
+
+Si `ingest` annonce 9 509 925 lignes mais `transform` ne construit que quelques séquences, ou
+retire bien plus que 357 séquences, le découpage en blocs ou la gestion du code `32767` est
+cassé, sans même ouvrir les données. De même, `ingest: 0 gridMET rows` avec `--source api`
+signale une requête qui ne renvoie rien (site hors de la grille, dates futures), et un nombre
+de lignes Kaggle qui n'est pas un multiple de 75 arrête le pipeline (`check_blocks`).
+
+### Exercice B et question 7 : idempotence
+
+`merge_with_existing` concatène l'ancien fichier et les nouvelles lignes, garde la
+**dernière** ligne de chaque `(site, date)` (`drop_duplicates(keep="last")`) et trie par site
+puis date. Les deux exécutions `weather --source frozen` donnent **3 720 lignes**. L'exécution
+`weather --source api --days 10` du 11 décembre 2026 a reçu 72 jours-sites (du 1er au
+9 décembre) et la table reste à 3 720 lignes : ces jours étaient déjà là, ils ont été
+**remplacés** par leur version la plus récente, pas ajoutés.
+
+On garde la nouvelle ligne parce qu'un même jour est publié d'abord en version *early*, puis
+*provisional*, puis *permanent* : la nouvelle valeur est plus corrigée que l'ancienne. La table
+des séquences, elle, est reconstruite à chaque fois depuis un fichier fixe : deux exécutions
+donnent la même table (`test_sequences_are_rebuilt_not_appended`).
+
+### Exercices C et D
+
+- `test_pipeline_works_in_path_with_spaces_and_accents` : tout le pipeline dans
+  `tmp_path / "Mes données 2026"`.
+- `tests/test_validate.py` : une table correcte est acceptée ; sont refusés un code `32767`
+  resté dans les séquences, une température restée en kelvins, une séquence en double, une
+  colonne venant d'après le jour de référence, une étiquette manquante, une valeur gridMET
+  non décompactée.
+- Exercice D : `test_invalid_frozen_sample_exits_with_code_1_and_saves_nothing` écrit une
+  étiquette `Maybe` dans une copie de l'échantillon figé : `main()` quitte avec le code 1 et
+  aucun fichier n'est écrit.
+
+### Le schéma qui aurait attrapé un problème du projet d'origine
+
+Dans le projet de *Fouille de données*, deux surprises ont occupé nos premières séances :
+(1) le fichier contenait 9,5 millions de lignes au lieu des 126 800 échantillons annoncés,
+car chaque échantillon est un bloc de 75 jours ; (2) l'examen des plages a révélé des valeurs
+`32767` dans toutes les variables (une pluie de 32 767 mm, une température de 32 767 K). Les
+deux sont maintenant vérifiées à chaque exécution : `check_blocks` refuse un fichier dont les
+blocs mélangent des lieux ou sautent des jours, `RAW_DAYS_SCHEMA` n'accepte que la plage
+physique ou exactement `32767`, et `SEQUENCES_SCHEMA` refuse une table où le code serait resté
+après le nettoyage, avant qu'elle soit écrite
+(`test_missing_code_left_in_the_sequences_is_rejected`). Une troisième erreur évitée de
+justesse à l'époque (une pluie inconnue comptée comme jour sec, car `NaN < 1` vaut `False`)
+est couverte par `test_missing_rain_is_not_counted_as_a_dry_day`.
 
 ## Rappel TP0 : `.gitignore`
 

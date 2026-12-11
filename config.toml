@@ -1,0 +1,58 @@
+# Project settings. Nothing here is secret, so this file is committed to Git.
+# The data folder can be overridden with the DATA_DIR environment variable.
+
+[paths]
+data_dir = "data"
+
+[dataset]
+kaggle_handle = "firecastrl/us-wildfire-dataset" # Kaggle, MIT licence, 1.1 GB
+sequence_days = 75 # the raw file stores each sample as 75 consecutive daily rows
+reference_day = 60 # 0-based position of the day to predict: days 0-59 are its history
+
+[model]
+target = "ignition"
+test_from = "2022-01-01" # chronological split: train before, test from this date
+new_from = "2024-01-01"  # most recent sequences, kept aside as "new data" (TP6)
+random_state = 42
+
+# Places whose fire weather is downloaded from gridMET every day (TP2, TP3).
+# Fire-prone towns of the western United States; any point of the contiguous US works.
+[[sites]]
+name = "Paradise, CA"
+latitude = 39.7596
+longitude = -121.6219
+
+[[sites]]
+name = "Redding, CA"
+latitude = 40.5865
+longitude = -122.3917
+
+[[sites]]
+name = "Santa Rosa, CA"
+latitude = 38.4404
+longitude = -122.7141
+
+[[sites]]
+name = "Bend, OR"
+latitude = 44.0582
+longitude = -121.3153
+
+[[sites]]
+name = "Boise, ID"
+latitude = 43.6150
+longitude = -116.2023
+
+[[sites]]
+name = "Missoula, MT"
+latitude = 46.8721
+longitude = -113.9940
+
+[[sites]]
+name = "Flagstaff, AZ"
+latitude = 35.1983
+longitude = -111.6513
+
+[[sites]]
+name = "Santa Fe, NM"
+latitude = 35.6870
+longitude = -105.9378

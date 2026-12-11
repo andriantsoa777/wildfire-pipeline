@@ -91,7 +91,7 @@ def weather_features(window: np.ndarray) -> pd.DataFrame:
         recent = history[:, -days:, :]
         for j, v in enumerate(WEATHER):
             if v != "pr":
-                columns[f"{v}_mean{days}d"] = recent[:, :, j].mean(axis=1)
+                columns[f"{v}_mean{days}d"] = recent[:, :, j].max(axis=1)
         columns[f"pr_sum{days}d"] = recent[:, :, rain].sum(axis=1)
     rain_30 = history[:, -30:, rain]
     dry = (rain_30 < DRY_DAY_MM).sum(axis=1).astype(float)

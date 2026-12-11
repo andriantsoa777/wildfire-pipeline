@@ -159,7 +159,9 @@ def clean_gridmet(raw: pd.DataFrame) -> pd.DataFrame:
     """One row per site and day, in physical units (°C for temperatures).
 
     The API returns packed integers: each one is unpacked with its scale and offset; the
-    missing-value code becomes NaN. One row per (site, date) is kept, sorted.
+    missing-value code becomes NaN. A day whose minimum temperature is above its maximum is
+    impossible: it is dropped, so it counts as a missing day. One row per (site, date) is
+    kept, sorted.
     """
     df = raw.copy()
     df["date"] = pd.to_datetime(df["time"]).dt.tz_localize(None).dt.normalize()
@@ -167,8 +169,10 @@ def clean_gridmet(raw: pd.DataFrame) -> pd.DataFrame:
         packed = pd.to_numeric(df[column], errors="coerce")
         df[column] = packed.mask(packed == MISSING_CODE) * scale + offset
     df[TEMPERATURES] = df[TEMPERATURES] - KELVIN
+    impossible = df["tmmn"] > df["tmmx"]  # False when either value is missing
     return (
-        df.dropna(subset=["date"])
+        df[~impossible]
+        .dropna(subset=["date"])
         .drop_duplicates(["site", "date"], keep="last")
         .sort_values(["site", "date"], kind="stable")
         .loc[:, SITE_DAILY_COLUMNS]

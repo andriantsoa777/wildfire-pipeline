@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+
+# Notebooks
+.ipynb_checkpoints/
+notebooks/*.csv
+
+# Secrets (Kaggle token, API keys)
+.env
+kaggle.json
+
+# Data. The frozen copy in data/frozen/ IS committed: a 2,000-sequence sample of the
+# Kaggle file and a dated download of gridMET for the monitored sites.
+# The full Kaggle file (1.1 GB) is never committed: the pipeline downloads it.
+data/raw/
+data/processed/
+
+# Editors and operating systems
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

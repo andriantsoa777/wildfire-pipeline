@@ -1,5 +1,7 @@
 # wildfire-pipeline
 
+![tests](https://github.com/andriantsoa777/wildfire-pipeline/actions/workflows/tests.yml/badge.svg)
+
 Ce projet prédit le **risque qu'un feu de forêt démarre** en un lieu des États-Unis à partir
 des 60 jours de météo qui précèdent. Il transforme le jeu Kaggle FireCastRL (météo gridMET et
 départs de feu) en une table d'apprentissage reproductible : une ligne par séquence, avec des

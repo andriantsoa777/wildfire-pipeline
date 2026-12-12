@@ -1,0 +1,21 @@
+{
+  "name": "fire-weather-clusters",
+  "version": 1,
+  "run_id": "fefa30e011f24cb7a2b7489dd569e464",
+  "exported_at": "2026-12-11T21:41:47+00:00",
+  "params": {
+    "model": "kmeans",
+    "n_clusters": "3",
+    "rows": "106182",
+    "train_from": "2014-03-01",
+    "train_to": "2021-12-01",
+    "train_rows": "106182",
+    "train_ignition_rate": "0.2036"
+  },
+  "metrics": {
+    "silhouette": 0.2332,
+    "davies_bouldin": 1.429,
+    "stability_ari": 0.9876,
+    "smallest_cluster_share": 0.2758
+  }
+}

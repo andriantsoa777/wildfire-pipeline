@@ -1,0 +1,28 @@
+{
+  "name": "ignition-classifier",
+  "version": 2,
+  "run_id": "3a93e7136960428abc0fdfb46563db74",
+  "exported_at": "2026-12-11T21:41:47+00:00",
+  "params": {
+    "model": "logistic_regression",
+    "C": "0.1",
+    "max_iter": "2000",
+    "class_weight": "balanced",
+    "train_from": "2014-03-01",
+    "train_to": "2021-12-01",
+    "train_rows": "106182",
+    "train_ignition_rate": "0.2036",
+    "test_from": "2022-01-01",
+    "test_to": "2023-12-31",
+    "test_rows": "14832",
+    "test_ignition_rate": "0.5003",
+    "features": "46"
+  },
+  "metrics": {
+    "roc_auc": 0.6541,
+    "pr_auc": 0.6297,
+    "f1": 0.6454,
+    "precision": 0.5966,
+    "recall": 0.7028
+  }
+}

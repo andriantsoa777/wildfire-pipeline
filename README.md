@@ -216,6 +216,43 @@ privé) : la mettre dans `.env` (ignoré par Git, comme `kaggle.json`) sous la f
 dans *Settings > Secrets and variables > Actions*. Le code lit `os.environ` et s'arrête avec un
 message clair si la variable manque.
 
+## Application (TP5)
+
+Une application web Streamlit, en français, affiche les trois produits du TP4 et l'état des
+données. Elle se lance avec **une seule commande**, depuis la racine du dépôt :
+
+```bash
+uv run streamlit run app/streamlit_app.py      # conda : streamlit run app/streamlit_app.py
+```
+
+Le navigateur s'ouvre sur <http://localhost:8501> (sinon, ouvrir l'adresse à la main ;
+`--server.port 8502` si le port est occupé). Arrêt : `Ctrl+C` dans le terminal.
+
+| Onglet | Contenu |
+| --- | --- |
+| *Indicateurs* | sites surveillés, site sans pluie depuis le plus longtemps, ERC le plus élevé, plus longue sécheresse, avec la définition de chaque chiffre ; tableau du dernier jour par site ; ERC quotidien par site ; part des séquences avec feu par mois (avec son avertissement) |
+| *Risque d'ignition* | fiche du modèle, seuil de décision réglable, risque du jour pour chaque site, un site et un jour avec un formulaire « et si… », prédictions en lot depuis un CSV (téléchargeables) |
+| *Types de temps* | profils et noms des 3 types de temps, part de feux par type (calculée après coup), types par mois sur les sites, type d'un site un jour donné |
+| *Monitoring* | lignes, âge du dernier jour, jours-sites manquants, dérive, performance du classifieur et parts des types de temps (`reports/monitoring.json`) |
+
+Un bandeau en haut donne la date de la dernière météo disponible ; il devient rouge au-delà de
+96 heures. L'onglet du classifieur donne ses dates d'apprentissage et de test, celui du
+clustering ses années d'apprentissage (fraîcheur des modèles, demandée pour un projet de
+classification ou de clustering).
+
+L'application ne lit que des fichiers versionnés : `data/processed/sites_daily.parquet`
+(table quotidienne des sites), `models/*.joblib` et `models/*.json` (modèles et fiches, produits
+par `uv run python -m wildfire_pipeline.export_models` depuis le registre MLflow local),
+`models/training_reference.parquet` (5 000 séquences d'apprentissage) et
+`reports/monitoring.json`. Elle ne calcule rien qui ne soit déjà une fonction de `src/`. Le
+thème est dans `.streamlit/config.toml`. Le test `tests/test_app.py` vérifie qu'elle démarre
+sans erreur.
+
+Captures (11 décembre 2026) : `reports/app_indicators.png`, `reports/app_risk.png` et
+`reports/app_weather_types.png`.
+
+![L'onglet Risque d'ignition](reports/app_risk.png)
+
 ## Construire la table d'apprentissage à la main (TP1)
 
 Depuis la racine, avec les fonctions du paquet (macOS/Linux) :
@@ -316,12 +353,16 @@ src/wildfire_pipeline/kpis.py        indicateurs de temps sec (TP4, partie A)
 src/wildfire_pipeline/features.py    variables, découpage chronologique
 src/wildfire_pipeline/train.py       classification et clustering suivis avec MLflow
 src/wildfire_pipeline/describe_clusters.py  interprétation des clusters (exercice F)
+src/wildfire_pipeline/export_models.py      modèles et fiches hors de MLflow (TP5)
+src/wildfire_pipeline/monitoring.py  fraîcheur, complétude, dérive, modèles (TP6)
+app/streamlit_app.py                 l'application (TP5)
 tests/                               un fichier de tests par module
 notebooks/messy_notebook.ipynb       notebook d'origine, archive pédagogique (imports et chemin corrigés)
 notebooks/exploration.ipynb          exploration utilisant les fonctions du paquet
 data/frozen/                         copies figées versionnées
 data/processed/                      résultats régénérables ; seul sites_daily.parquet est versionné (TP3)
 .github/workflows/                   tests.yml, refresh.yml et retrain.yml
+models/                              modèles exportés, fiches, tables de référence (TP5)
 reports/                             captures MLflow, figures des clusters, monitoring.json
 ```
 
@@ -905,6 +946,95 @@ métriques de chaque run dans le résumé de l'exécution. Il ne commite rien : 
 résultats ci-dessus se reproduisent à partir du seul dépôt. Premier lancement à la main
 ([exécution 48988028426](https://github.com/andriantsoa777/wildfire-pipeline/actions/runs/48988028426), 2 min 8 s) : 126 442 séquences, et le même
 choix, une régression logistique à ROC-AUC 0,654.
+
+## TP5 : l'application
+
+Fichiers : `src/wildfire_pipeline/export_models.py`, `models/` (deux modèles, leurs fiches et
+deux tables de séquences), `app/streamlit_app.py`, `.streamlit/config.toml`,
+`tests/test_app.py`, `src/wildfire_pipeline/monitoring.py` (version de base, étudiée au TP6).
+
+Modèles exportés : `ignition-classifier` **version 2** (régression logistique C = 0,1,
+apprentissage du 1er mars 2014 au 1er décembre 2021, test 2022-2023, ROC-AUC 0,654, PR-AUC
+0,630, précision 0,597, rappel 0,703 ; 2,6 Ko) et `fire-weather-clusters` **version 1**
+(k-means k = 3, silhouette 0,233, stabilité 0,988 ; 42 Ko).
+
+**Question 1.** Les trois éléments à examiner d'abord :
+1. **Les dates d'apprentissage et de test** : le modèle n'a vu que des séquences jusqu'à fin
+   2021. Si les jours signalés en mars ressemblent peu à ce qu'il a appris (hiver très sec,
+   site hors des régions du jeu), il est simplement trop ancien ou hors de son domaine.
+2. **La part de feux du test** (`test_ignition_rate`, 0,50) et le seuil de décision : les
+   probabilités sont calibrées sur un échantillon où un jour sur deux est un jour de feu. Un
+   utilisateur qui compare à la réalité (où un feu au même endroit est rare) trouvera les
+   probabilités beaucoup trop hautes alors que le modèle fonctionne comme prévu. C'est
+   l'équivalent du seuil `threshold_mw` du TP : il définit ce que veut dire « alerte ».
+3. **Les métriques** : ROC-AUC 0,65, précision 0,60, rappel 0,70 au moment du choix. Quatre
+   alertes sur dix étaient déjà fausses et trois feux sur dix manqués : une erreur isolée
+   n'est pas une panne. On recalcule ces métriques sur des jours dont on connaît maintenant la
+   vérité (TP6, exercice C) et on compare.
+
+Le `run_id` permet ensuite de retrouver le run complet dans MLflow (matrice de confusion,
+paramètres).
+
+**Question 2.** `joblib` repose sur `pickle` : charger le fichier peut exécuter n'importe quel
+code qu'il contient. C'est acceptable ici parce que **nous avons produit le fichier
+nous-mêmes**, depuis notre propre run MLflow, et qu'il arrive dans l'application par notre
+dépôt Git : on sait qui l'a écrit, chaque changement est un commit visible. Ce ne serait **pas**
+acceptable pour un fichier venu d'une source non maîtrisée : téléversé par un utilisateur de
+l'application, téléchargé sur Internet (un « modèle pré-entraîné » trouvé sur Kaggle), apporté
+par une pull request d'un inconnu qui remplace `models/*.joblib`. Il faudrait alors un format
+sans code (skops avec une liste de types de confiance, comme `TRUSTED_TYPES` au TP4, ou ONNX),
+ou vérifier une empreinte du fichier avant de le charger.
+
+**Question 3.** Sans `ttl`, `st.cache_data` garde le résultat **tant que le serveur tourne**.
+Demain, après le rafraîchissement quotidien et `git pull`, le Parquet sur disque est nouveau,
+mais l'application affiche toujours la météo d'hier : mêmes risques par site, même date dans
+le bandeau. Pire, l'âge des données est calculé avec l'heure actuelle : il augmente, et au bout
+de 96 heures le bandeau devient rouge (« le rafraîchissement est peut-être cassé ») alors que
+les données sont à jour sur le disque. Avec `ttl=3600`, la table est relue au plus une heure
+après la mise à jour.
+
+**Question 4.** Toute la logique (`kpis`, `features`, `transform.site_features`,
+`monitoring`) est dans `src/` et couverte par des tests rapides qui n'ont besoin ni de
+navigateur ni de Streamlit. L'application n'est qu'une couche d'affichage : un test de
+démarrage suffit, et une erreur de calcul est détectée par un test précis, au bon endroit. En
+particulier, le risque du jour d'un site passe par `site_features`, la **même** fonction de
+variables que l'apprentissage, testée par `test_site_features_are_the_features_of_training`.
+Si Streamlit est remplacé (Dash, une API FastAPI, un rapport), on réutilise les mêmes fonctions
+et chaque outil affiche les mêmes chiffres.
+
+**Question 5.** Dans la copie propre :
+- le **code** vient du dépôt GitHub (`git clone`) : `src/`, `app/`, `.streamlit/` ;
+- les **données** viennent de `data/processed/sites_daily.parquet`, versionné depuis le TP3
+  et mis à jour chaque matin par *refresh data* ;
+- les **modèles** viennent de `models/*.joblib` et `models/*.json`, copiés hors de MLflow par
+  `export_models` puis commités (avec `training_reference.parquet` pour les graphiques) :
+  l'application n'a besoin ni de `mlflow.db` ni du fichier Kaggle ;
+- les **paquets** viennent de PyPI : `uv sync` lit `pyproject.toml` et `uv.lock` et installe
+  exactement les versions verrouillées dans un nouveau `.venv` (et la version de Python de
+  `.python-version`).
+
+**Exercice A.** Dans *Indicateurs*, quatrième chiffre : **plus longue sécheresse**
+(`kpis.longest_dry_spell`, défini au TP4), **97 jours à Paradise**, avec sa définition dessous :
+plus grand nombre de jours consécutifs avec moins de 1 mm de pluie depuis le début de la
+table ; un jour manquant interrompt la série.
+
+**Exercice B.** Dans *Risque d'ignition*, un curseur `st.slider` règle le seuil de décision
+(0,05 à 0,95, par défaut 0,5). Une phrase en clair donne la décision : « Paradise, CA,
+09/12/2026 : pas d'alerte (39 % < 50 %). » en vert, ou « Bend, OR, 09/12/2026 : conditions
+d'ignition (51 % ≥ 50 %). » en rouge. Une
+ligne explique le compromis : **baisser** le seuil déclenche plus d'alertes et manque moins de
+départs de feu (rappel plus élevé, plus de fausses alertes) ; **l'augmenter** donne des alertes
+plus sûres mais en manque davantage. Le même seuil ajoute une colonne *Alerte* au tableau des
+sites et une colonne `alert` aux prédictions en lot.
+
+**Exercice C.** Dans *Types de temps*, « Type 0/1/2 » sont remplacés par les noms du TP4
+(dictionnaire `CLUSTER_NAMES`) : **Sec modéré**, **Humide** et **Chaud et très sec**. Ils
+apparaissent dans le profil, les graphiques et la phrase « Paradise, CA, le 09/12/2026 :
+Humide. »
+
+**Vérifications.** `ruff check` et `pytest` passent. L'application a été relancée depuis une
+copie neuve du dépôt (`git clone` puis `uv sync --locked`) : les quatre onglets fonctionnent,
+sans « Pas encore de modèle ». Chaîne complète : le workflow *refresh data* lancé à la main ([exécution 48986918635](https://github.com/andriantsoa777/wildfire-pipeline/actions/runs/48986918635)) a commité `Refresh data 2026-12-12` avec le 10 décembre ; après `git pull`, le bandeau de l'application indique une météo jusqu'au **2026-12-10** au lieu du 9 (3 728 jours-sites). Relancé après le commit de l'application ([exécution 48988495949](https://github.com/andriantsoa777/wildfire-pipeline/actions/runs/48988495949)), il affiche `No new data.` : gridMET n'avait pas encore publié le 11 décembre.
 
 ## Rappel TP0 : `.gitignore`
 

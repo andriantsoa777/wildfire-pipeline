@@ -11,6 +11,10 @@ dependencies = [
     "pandera>=0.20",
     "matplotlib>=3.8",
     "kagglehub>=0.3",
+    "scikit-learn>=1.5",
+    "mlflow>=3.18",
+    "streamlit>=1.40",
+    "evidently>=0.7",
 ]
 
 [dependency-groups]

@@ -28,3 +28,8 @@ data/processed/*
 .idea/
 .DS_Store
 Thumbs.db
+
+# MLflow (local tracking database and saved models)
+mlflow.db
+mlruns/
+mlartifacts/

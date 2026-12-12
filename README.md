@@ -253,6 +253,53 @@ Captures (11 décembre 2026) : `reports/app_indicators.png`, `reports/app_risk.p
 
 ![L'onglet Risque d'ignition](reports/app_risk.png)
 
+## Monitoring (TP6)
+
+```bash
+uv run python -m wildfire_pipeline.monitoring           # écrit reports/monitoring.html, model_monitoring.html et .json
+uv run python -m wildfire_pipeline.monitoring --check   # idem, code de sortie 1 si un contrôle bloquant échoue
+```
+
+**Ce qui est surveillé** (`src/wildfire_pipeline/monitoring.py`) :
+
+| Contrôle | Question | Seuil d'alerte | Bloquant ? |
+| --- | --- | --- | --- |
+| Fraîcheur | le dernier jour de météo est-il récent ? | plus de **96 heures** depuis la fin du dernier jour (gridMET publie avec 1 à 2 jours de retard, plus 2 jours de marge) | **oui** |
+| Complétude | manque-t-il des jours-sites (ou l'ERC) sur les 30 derniers jours ? | plus de **2 %** des 240 jours-sites (plus de 4) | **oui** |
+| Qualité des tables du modèle | valeurs manquantes, séquences en double, valeurs refusées par le schéma pandera du TP2, dans `training_reference.parquet` et `new_data.parquet` | une seule | **oui** |
+| Performance du classifieur | ROC-AUC sur les données nouvelles (2024-2025, jamais vues) | ROC-AUC < **0,60** | **oui** |
+| Clustering sur les données nouvelles | plus petit type de temps ; stabilité quand on le réentraîne sur cette période (ARI) | plus petit type < **5 %** ou ARI < **0,8** | **oui** |
+| Dérive de la météo des sites | les 30 derniers jours ressemblent-ils aux mêmes jours un an plus tôt ? | distance de Wasserstein normalisée > 0,1 (`tmmx`, `rmin`, `vs`, `vpd`, `fm100`, `erc`) | non : signalée |
+| Dérive des entrées du modèle | les données nouvelles ressemblent-elles à l'apprentissage ? | idem, sur 7 variables du modèle | non : signalée |
+| Parts des types de temps | apprentissage, données nouvelles, sites un an plus tôt, sites récents | (aucun seuil) | non |
+
+**Les « données nouvelles ».** Le fichier Kaggle est fixe et il n'existe pas d'étiquette pour la
+météo des sites (il faudrait les départs de feu officiels autour de chaque site). Comme le
+permet le TP pour un fichier fixe, les séquences **à partir du 1er janvier 2024** (4 855) ont
+été mises de côté : elles n'ont servi ni à entraîner ni à choisir le modèle, et jouent le rôle
+des jours qui arrivent après le déploiement. Elles sont exportées avec les modèles
+(`models/new_data.parquet`).
+
+**Où voir les résultats.** `reports/monitoring.json` (résumé court, commité chaque matin par le
+workflow), l'onglet *Monitoring* de l'application, et les pages complètes d'Evidently
+`reports/monitoring.html` (météo des sites) et `reports/model_monitoring.html` (entrées du
+modèle), non versionnées : localement, ou dans l'artefact `monitoring-report` de chaque
+exécution de *refresh data* (conservé 14 jours).
+
+**Ce que veut dire une exécution rouge.** Chaque matin, *refresh data* lance le pipeline puis
+`monitoring --check`. Si l'exécution est rouge à l'étape *Monitor the data and the models*, la
+ligne `CHECK FAILED` du journal donne la raison : données **périmées** (l'API ne répond plus,
+le pipeline échoue, ou le workflow n'a pas tourné), **incomplètes**, tables du modèle
+**abîmées**, classifieur ou clustering **sous leur minimum**. Les pages Evidently et le résumé
+JSON sont quand même conservés (`if: always()`). Une dérive seule ne rend jamais l'exécution
+rouge.
+
+**Qui est prévenu.** GitHub envoie un e-mail au propriétaire du workflow (le compte qui a
+modifié en dernier la planification `cron`, ici le propriétaire du dépôt). L'application
+affiche aussi un bandeau rouge dès que la météo a plus de 96 heures.
+
+![L'onglet Monitoring de l'application](reports/app_monitoring.png)
+
 ## Construire la table d'apprentissage à la main (TP1)
 
 Depuis la racine, avec les fonctions du paquet (macOS/Linux) :
@@ -1035,6 +1082,173 @@ Humide. »
 **Vérifications.** `ruff check` et `pytest` passent. L'application a été relancée depuis une
 copie neuve du dépôt (`git clone` puis `uv sync --locked`) : les quatre onglets fonctionnent,
 sans « Pas encore de modèle ». Chaîne complète : le workflow *refresh data* lancé à la main ([exécution 48986918635](https://github.com/andriantsoa777/wildfire-pipeline/actions/runs/48986918635)) a commité `Refresh data 2026-12-12` avec le 10 décembre ; après `git pull`, le bandeau de l'application indique une météo jusqu'au **2026-12-10** au lieu du 9 (3 728 jours-sites). Relancé après le commit de l'application ([exécution 48988495949](https://github.com/andriantsoa777/wildfire-pipeline/actions/runs/48988495949)), il affiche `No new data.` : gridMET n'avait pas encore publié le 11 décembre.
+
+## TP6 : monitoring
+
+Fichiers : `src/wildfire_pipeline/monitoring.py` (avec les exercices C et D et les contrôles
+d'un projet de classification et de clustering), `tests/test_monitoring.py` (18 tests),
+`.github/workflows/refresh.yml` (étapes de monitoring), `.gitignore` (pages HTML),
+`reports/monitoring.json`, onglet *Monitoring* de l'application.
+
+Résultat du 11 décembre 2026 (météo jusqu'au 9 décembre, 3 720 jours-sites) : fraîcheur
+**45,7 h** (ok), **0 jour-site manquant** sur 240 (ok). Période récente du 10 novembre au
+9 décembre 2026, référence du 10 novembre au 9 décembre 2025.
+
+| Colonne | Score (Wasserstein normalisé) | Seuil | Dérive | Moyenne 2025 → 2026 |
+| --- | --- | --- | --- | --- |
+| `tmmx` | 0,131 | 0,1 | oui | 12,0 → 11,4 °C |
+| `rmin` | 0,152 | 0,1 | oui | 48,9 → 51,0 % |
+| `vs` | 0,432 | 0,1 | oui | 3,1 → 3,7 m/s |
+| `vpd` | 0,162 | 0,1 | oui | 0,40 → 0,36 kPa |
+| `fm100` | 0,217 | 0,1 | oui | 17,3 → 18,2 % |
+| `erc` | 0,319 | 0,1 | oui | 25,5 → 21,0 |
+
+Contrôles des modèles, sur les données nouvelles (2024 → mars 2025, 4 855 séquences) :
+
+| Contrôle | Résultat | Fiche du modèle | Seuil | État |
+| --- | --- | --- | --- | --- |
+| ROC-AUC du classifieur | **0,766** | 0,654 | ≥ 0,60 | ok |
+| PR-AUC | 0,942 | 0,630 | — | (part de feux 85,5 % contre 50 %) |
+| Précision / rappel | 0,942 / 0,686 | 0,597 / 0,703 | — | — |
+| Plus petit type de temps | 30,5 % | 27,6 % | ≥ 5 % | ok |
+| Stabilité du clustering réentraîné sur la période (ARI) | 0,903 | 0,988 | ≥ 0,8 | ok |
+| Qualité des deux tables | 0 manquant, 0 doublon, 0 refus du schéma | — | 0 | ok |
+
+Le workflow *refresh data* avec les étapes de monitoring, lancé à la main le 12 décembre, est vert ([exécution 48989013582](https://github.com/andriantsoa777/wildfire-pipeline/actions/runs/48989013582)) : tous les contrôles bloquants passent (météo jusqu'au 10 décembre, 39 h ; ROC-AUC 0,766 ; ARI 0,903), l'artefact `monitoring-report` (2,4 Mo, les deux pages Evidently) est téléchargeable, et le bot a commité `reports/monitoring.json` (`Refresh data 2026-12-12`). Après `git pull`, l'onglet *Monitoring* de l'application affiche ces résultats.
+
+**Question 1.** Avec les **30 jours précédents** (11 octobre → 9 novembre 2026), on compare
+un mois d'automne à un début d'hiver : `tmmx` moyen 17,5 °C contre 11,4 °C, ERC 36,6 contre
+21,0. Les six colonnes dérivent, avec des scores de 0,18 à 0,99. La dérive serait signalée
+**chaque automne** (et chaque printemps, en sens inverse), pour la seule raison que les
+saisons changent : une fausse alarme garantie qui apprendrait à tout le monde à l'ignorer. Avec
+**tout l'historique** (depuis septembre 2025), on compare un mois d'une seule saison au mélange
+de toutes : scores de 0,17 à 1,08, dérive presque toute l'année, sauf peut-être aux
+intersaisons. Dans les deux cas, le contrôle mesurerait le calendrier, pas un changement réel.
+
+**Question 2.** Trois questions différentes :
+- **Combien de degrés ?** Dans la page Evidently, les deux distributions de `tmmx` se
+  recouvrent largement. La moyenne passe de **12,0 °C** (novembre-décembre 2025) à **11,4 °C**
+  (2026) : **0,6 °C de moins** cette année. Le score de 0,131 est cet écart rapporté à l'écart-type : avec un seuil de 0,1,
+  un écart d'un dixième d'écart-type déclenche l'alerte, ce que la variabilité normale d'une
+  année à l'autre dépasse facilement. L'ERC (25,5 → 21,0) et le bois mort plus humide disent
+  la même chose : cet automne est un peu plus humide et plus venteux que le précédent.
+- **Le pipeline est-il cassé ?** **Non.** Les contrôles du pipeline sont verts : météo de
+  moins de 46 h, aucun jour-site manquant, et la validation pandera (plages, types, unicité)
+  passe à chaque exécution. Les valeurs sont plausibles et cohérentes entre elles : plus
+  humide (`rmin` +2 points), donc bois plus humide (`fm100` +0,9) et ERC plus bas. Une panne
+  donnerait plutôt des valeurs constantes, nulles, compactées ou en kelvins (refusées par le
+  schéma), ou des jours manquants.
+- **Le modèle est-il encore valable ?** La dérive des entrées ne suffit pas à répondre : le
+  modèle a appris une **relation** (bois sec, chaleur → feu plus probable), et un automne
+  plus humide reste dans le domaine qu'il a vu (novembre existe dans l'apprentissage). Il faut
+  mesurer sa performance sur des séquences dont on connaît la vérité (exercice C) : sur 2024 →
+  mars 2025, jamais vus, la ROC-AUC est de **0,766**, au-dessus de la fiche (0,654). Le modèle
+  classe toujours mieux que le hasard. Mais la PR-AUC (0,942) et la précision (0,942) ne
+  sont **pas** comparables à la fiche : elles montent parce que 85,5 % des séquences de 2024
+  sont des feux, contre 50 % en test. C'est la raison du choix de la ROC-AUC comme contrôle
+  bloquant.
+
+**Question 3.** Des données **périmées** ou **incomplètes** sont toujours une panne (API
+gridMET indisponible, workflow arrêté, trou dans la table) : il y a quelque chose à réparer,
+et les risques affichés sont faux. Une **dérive**, au contraire, décrit le plus souvent le
+monde réel (un automne plus humide) : les données sont justes. La rendre bloquante ferait
+passer le workflow au rouge presque tous les jours (6 colonnes sur 6 aujourd'hui) : fatigue
+d'alerte, et on finirait par ignorer aussi les vraies pannes. Je la rendrais bloquante dans
+deux cas : (1) une dérive **physiquement impossible**, qui trahit un bug plutôt que la météo :
+score très élevé (plus d'un écart-type, par exemple des températures restées en kelvins ou
+une variable devenue constante) ; (2) si le modèle déclenchait des **décisions
+automatiques** (envoi d'alertes aux pompiers) : on bloquerait leur envoi tant qu'un humain n'a
+pas vérifié les nouvelles entrées.
+
+**Question 4.** Sans `method=DRIFT_METHOD`, Evidently choisit seul : avec 240 lignes (moins
+de 1 000), il prend le **test de Kolmogorov-Smirnov** (`K-S p_value`, seuil 0,05). Le score
+devient une **p-value**, et une dérive correspond à une p-value **inférieure** au seuil.
+Résultats : `tmmx` 0,221, `rmin` 0,076, `vs` 0,0066, `vpd` 0,047, `fm100` 0,028, `erc` 0,0066.
+La page Evidently annonce 4 colonnes en dérive sur 6 (`vs`, `vpd`, `fm100`, `erc`). Mais la
+ligne `drifted = value > threshold` donnerait **exactement l'inverse** : « dérive » pour
+`tmmx` et `rmin` (0,221 > 0,05) et « pas de dérive » pour les quatre autres (0,0066 < 0,05).
+Le résumé JSON, l'application et le journal annonceraient une dérive là où il n'y en a pas,
+et aucune là où elle est la plus nette. De plus, le choix dépend du nombre de lignes : avec plus
+de sites ou une période plus longue, Evidently repasse à Wasserstein, et le sens du score
+changerait sans que personne ne s'en aperçoive. L'argument a été remis.
+
+**Question 5.** Sans `if: always()`, quand `monitoring --check` échoue, GitHub saute les étapes
+suivantes. On perdrait, le jour même où l'on en a besoin : (1) les **pages Evidently**
+(artefact `monitoring-report`), qui servent à comprendre ce qui s'est passé ; (2) le **commit
+de `reports/monitoring.json`** : l'onglet *Monitoring* continuerait d'afficher le résumé
+d'hier, où tout allait bien, et l'historique Git ne garderait aucune trace de l'incident ;
+(3) le **commit de la table** : les jours que le pipeline a bien récupérés seraient jetés, alors
+qu'ils sont valides (par exemple quand seul le classifieur est sous son minimum).
+
+**Question 6.** Pour un workflow planifié, GitHub prévient **une seule personne** : le compte
+qui a modifié en dernier la ligne `cron` (ou qui a lancé l'exécution à la main). Dans le groupe
+du projet (Fadila et moi), Fadila ne recevrait rien et pourrait présenter des données
+périmées. Pour que tout le groupe le sache :
+- ajouter une étape `if: failure()` qui **ouvre une issue GitHub**
+  (`gh issue create --title "Refresh failed $(date -u +%F)" --assignee ...`) assignée à tous
+  les membres : chacun reçoit une notification et l'issue garde la trace jusqu'à sa
+  résolution ;
+- ou envoyer un message sur le **canal du groupe** (Discord, Teams) par un webhook dont
+  l'adresse est un secret GitHub (`secrets.ALERT_WEBHOOK`) ;
+- et demander à chaque membre de **suivre le dépôt** (*Watch > Custom > Actions*), avec dans
+  le README la personne de garde chaque semaine.
+
+**Exercice A.** Tests ajoutés dans `tests/test_monitoring.py`, en plus de ceux du sujet :
+- `test_freshness_fails_when_last_day_is_nine_days_old` : âge de 216 h, `ok` faux ;
+- `test_completeness_counts_two_missing_days_near_the_end` : table de 40 jours et 2 sites, deux
+  jours retirés près de la fin → **4 jours-sites manquants** sur 60 (6,7 %), `ok` faux
+  (l'équivalent des 48 heures du sujet : mon unité est le jour-site, pas l'heure) ;
+- `test_completeness_ok_when_nothing_is_missing` et
+  `test_completeness_counts_a_day_without_erc_as_missing` ;
+- `test_failed_checks_one_message_when_only_freshness_fails` : **un seul message**, qui
+  commence par `data is stale` ;
+- `test_failed_checks_nothing_when_only_drift_is_flagged` : **aucun message** ;
+- `test_failed_checks_two_messages_when_stale_and_incomplete` ;
+- `test_freshness_tolerates_the_usual_delay_of_gridmet` : 54 h de retard ne sont pas une panne.
+
+**Étape 3 : déclencher une alerte.** En retirant les 7 derniers jours :
+`{'last_date': '2026-12-02', 'age_hours': 213.7, 'ok': False}` et
+`['data is stale: last day ended 213.7 h ago']`.
+
+**Exercice B.** En retirant trois jours au milieu du dernier mois (du 23 au 25 novembre 2026) :
+fraîcheur **ok** (45,7 h, le dernier jour est toujours là), complétude **en échec** :
+**24 jours-sites manquants** sur 240 (10 %), message `24 site-days missing in 30 days`. C'est
+**le contrôle de complétude** qui détecte le trou. La fraîcheur seule ne l'aurait **pas vu** :
+elle ne regarde que le dernier jour. C'est exactement ce qui arrive si le workflow ne tourne
+pas pendant plus de 10 jours (il ne recharge que les 10 derniers) : le trou ne se comble
+jamais.
+
+**Exercice C (classification).** La vraie étiquette des sites n'est pas connue (il faudrait
+les départs de feu officiels autour de chaque site, par exemple les données IRWIN de la NIFC,
+interrogées chaque jour). Comme le TP le permet pour un fichier fixe, `classifier_performance`
+évalue le classifieur exporté sur les **données nouvelles** mises de côté (2024 → mars 2025),
+et ajoute à `monitoring.json` ROC-AUC, PR-AUC, précision et rappel à côté de ceux de la fiche.
+Voir le tableau ci-dessus. Ce contrôle est **bloquant** sous 0,60 de ROC-AUC
+(`test_classifier_performance_fails_when_the_ranking_is_lost`).
+
+**Exercice D (clustering).** `cluster_shares` range chaque séquence ou jour-site des
+différentes périodes dans un type de temps et ajoute leurs parts à `monitoring.json` :
+
+| Type de temps | Apprentissage 2014-2021 | Données nouvelles 2024-2025 | Sites, 10 nov. → 9 déc. 2025 | Sites, 10 nov. → 9 déc. 2026 |
+| --- | --- | --- | --- | --- |
+| Sec modéré | 39,5 % | 37,0 % | 26,3 % | 17,9 % |
+| Humide | 32,3 % | 30,5 % | 70,4 % | 82,1 % |
+| Chaud et très sec | 28,2 % | 32,5 % | 3,3 % | 0 % |
+
+Les parts des données nouvelles restent proches de l'apprentissage : les types de temps
+décrivent toujours les données. Sur les sites, la fin d'automne est surtout « humide », et
+encore plus cette année (82 % contre 70 %), ce qui confirme la question 2. Pour un projet de
+clustering, le TP demande aussi de **revérifier la stabilité sur la période récente** :
+`cluster_check` réentraîne le même k-means sur les seules données nouvelles et compare ses
+groupes à ceux du modèle exporté (ARI **0,903**), et contrôle le plus petit groupe (30,5 %).
+Les deux sont bloquants (`test_cluster_check_fails_when_a_group_almost_disappears`).
+
+**Qualité de la table d'apprentissage.** `table_quality` applique aux deux tables exportées
+avec les modèles le schéma pandera du TP2, et compte valeurs manquantes et séquences en
+double (`test_table_quality_finds_missing_duplicate_and_out_of_range_values`) : un modèle
+exporté depuis une table que le pipeline aurait refusée est arrêté là.
+
+Ces résultats s'affichent dans l'onglet *Monitoring* de l'application.
 
 ## Rappel TP0 : `.gitignore`
 

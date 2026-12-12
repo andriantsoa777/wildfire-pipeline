@@ -1,0 +1,58 @@
+name: weekly retraining
+
+on:
+  schedule:
+    - cron: "43 4 * * 1"   # every Monday at 04:43 UTC
+  workflow_dispatch:
+
+# Nothing is committed: the run proves that the models of TP4 can be rebuilt from the
+# repository alone, and shows their metrics in the summary of the run.
+permissions:
+  contents: read
+
+jobs:
+  retrain:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v7
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.4.2
+
+      - name: Install Python and the project, exactly as locked
+        run: uv sync --locked
+
+      - name: Download the Kaggle file and build the training table
+        run: uv run python -m wildfire_pipeline.pipeline sequences --source kaggle
+
+      - name: Train and track every classifier with MLflow
+        run: uv run python -m wildfire_pipeline.train classify
+
+      - name: Report the metrics of every run
+        run: |
+          uv run python - >> "$GITHUB_STEP_SUMMARY" <<'PY'
+          import mlflow
+
+          from wildfire_pipeline.train import TRACKING_URI
+
+          mlflow.set_tracking_uri(TRACKING_URI)
+          runs = mlflow.search_runs(experiment_names=["ignition"], order_by=["metrics.roc_auc DESC"])
+          metrics = ["roc_auc", "pr_auc", "f1", "precision", "recall"]
+          print("### Classifiers, test period", runs["params.test_from"].iloc[0], "->",
+                runs["params.test_to"].iloc[0])
+          print()
+          print("| run | " + " | ".join(metrics) + " |")
+          print("| --- " * (len(metrics) + 1) + "|")
+          for _, run in runs.iterrows():
+              values = " | ".join(f"{run['metrics.' + m]:.3f}" for m in metrics)
+              print(f"| {run['tags.mlflow.runName']} | {values} |")
+          PY
+
+      - name: Keep the tracking database for 14 days
+        uses: actions/upload-artifact@v7
+        with:
+          name: mlflow-db
+          path: mlflow.db
+          retention-days: 14

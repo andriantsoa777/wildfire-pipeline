@@ -18,7 +18,10 @@ kaggle.json
 # Kaggle file and a dated download of gridMET for the monitored sites.
 # The full Kaggle file (1.1 GB) is never committed: the pipeline downloads it.
 data/raw/
-data/processed/
+# Results are rebuilt by the pipeline, except the daily weather table of the monitored
+# sites: the scheduled workflow (TP3) refreshes it every morning and the application reads it.
+data/processed/*
+!data/processed/sites_daily.parquet
 
 # Editors and operating systems
 .vscode/

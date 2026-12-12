@@ -358,3 +358,73 @@ with tab_monitoring:
                 "drifted": st.column_config.CheckboxColumn("dérive"),
             },
         )
+        if "classifier_performance" in summary:
+            perf = summary["classifier_performance"]
+            st.subheader(
+                f"Classifieur sur les données nouvelles ({perf['period'][0]} → "
+                f"{perf['period'][1]}, jamais vues)"
+            )
+            col1, col2, col3, col4 = st.columns(4)
+            col1.metric(
+                "ROC-AUC",
+                f"{perf['roc_auc']:.3f}",
+                f"{perf['roc_auc'] - perf['card_roc_auc']:+.3f} vs fiche",
+                border=True,
+            )
+            col2.metric(
+                "PR-AUC",
+                f"{perf['pr_auc']:.3f}",
+                f"{perf['pr_auc'] - perf['card_pr_auc']:+.3f} vs fiche",
+                border=True,
+            )
+            col3.metric(
+                "Rappel",
+                f"{perf['recall']:.2f}",
+                f"{perf['recall'] - perf['card_recall']:+.2f} vs fiche",
+                border=True,
+            )
+            col4.metric(
+                "Part de départs de feu",
+                f"{perf['ignition_rate']:.0%}",
+                f"{perf['ignition_rate'] - perf['card_ignition_rate']:+.0%} vs test",
+                delta_color="off",
+                border=True,
+            )
+            st.caption(
+                f"Contrôle bloquant : ROC-AUC ≥ {perf['min_roc_auc']}. La ROC-AUC ne dépend pas "
+                "de la part de départs de feu ; PR-AUC, précision et rappel, si."
+            )
+        if "cluster_shares" in summary:
+            st.subheader("Part de chaque type de temps")
+            shares = pd.DataFrame(summary["cluster_shares"]).fillna(0)
+            shares.index = [cluster_name(int(i)) for i in shares.index]
+            shares = shares.rename(
+                columns={
+                    "training": "apprentissage 2014-2021",
+                    "new_data": "données nouvelles 2024-2025",
+                    "sites_last_year": "sites, mêmes jours un an plus tôt",
+                    "sites_recent": "sites, 30 derniers jours",
+                }
+            )
+            st.dataframe(shares.style.format("{:.0%}"))
+        if "cluster_check" in summary:
+            check = summary["cluster_check"]
+            st.caption(
+                "Clustering revérifié sur les données nouvelles : plus petit type "
+                f"{check['smallest_cluster_share']:.0%} "
+                f"(minimum {check['min_cluster_share']:.0%}), "
+                f"stabilité {check['refit_ari']:.2f} quand on le réentraîne sur cette période "
+                f"(minimum {check['min_refit_ari']}). Contrôle bloquant."
+            )
+        if "data_quality" in summary:
+            st.subheader("Qualité des tables exportées avec les modèles")
+            st.dataframe(
+                pd.DataFrame(summary["data_quality"]).T.rename(
+                    columns={
+                        "rows": "séquences",
+                        "missing_values": "valeurs manquantes",
+                        "duplicate_sequences": "doublons",
+                        "schema_problems": "refus du schéma",
+                    }
+                )
+            )

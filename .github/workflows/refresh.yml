@@ -25,11 +25,25 @@ jobs:
       - name: Download the last 10 days of gridMET for the monitored sites
         run: uv run python -m wildfire_pipeline.pipeline weather --source api --days 10
 
-      - name: Commit the refreshed table, if it changed
+      - name: Monitor the data and the models (fails the run if a blocking check fails)
+        run: uv run python -m wildfire_pipeline.monitoring --check
+
+      - name: Keep the full monitoring pages for 14 days
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: monitoring-report
+          path: |
+            reports/monitoring.html
+            reports/model_monitoring.html
+          retention-days: 14
+
+      - name: Commit the table and the monitoring summary, if they changed
+        if: always()
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add data/processed/sites_daily.parquet
+          git add data/processed/sites_daily.parquet reports/monitoring.json
           if git diff --cached --quiet; then
             echo "No new data."
           else

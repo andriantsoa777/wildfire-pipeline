@@ -33,3 +33,7 @@ Thumbs.db
 mlflow.db
 mlruns/
 mlartifacts/
+
+# Monitoring pages: large, rebuilt every day (kept as a workflow artifact)
+reports/monitoring.html
+reports/model_monitoring.html

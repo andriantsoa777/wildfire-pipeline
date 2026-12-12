@@ -156,6 +156,23 @@ def test_clean_gridmet_unpacks_the_integers():
     assert daily.loc[1, "vpd"] == pytest.approx(1.93)
 
 
+def test_clean_gridmet_drops_days_with_minimum_above_maximum():
+    raw = pd.DataFrame(
+        {
+            "site": ["A", "A", "A"],
+            "latitude": 48.13,
+            "longitude": -97.28,
+            "time": ["2018-08-15T00:00:00Z", "2018-08-16T00:00:00Z", "2018-08-17T00:00:00Z"],
+            **{v: [0, 0, 0] for v in WEATHER},
+        }
+    )
+    raw["tmmx"] = [816, 849, 32767]  # 28.5 °C, 31.8 °C, unknown
+    raw["tmmn"] = [950, 700, 700]  # 31.9 °C (above the maximum), 6.9 °C, 6.9 °C
+    daily = clean_gridmet(raw)
+    assert daily["date"].tolist() == [pd.Timestamp("2018-08-16"), pd.Timestamp("2018-08-17")]
+    assert np.isnan(daily.loc[1, "tmmx"])  # an unknown maximum is not a contradiction
+
+
 def test_site_features_are_the_features_of_training():
     """Same weather, two code paths (Kaggle sequence, gridMET site): same features."""
     rng = np.random.default_rng(0)

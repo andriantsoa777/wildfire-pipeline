@@ -187,6 +187,7 @@ Deux workflows GitHub Actions, dans `.github/workflows/` :
 | --- | --- | --- |
 | `tests.yml` (*tests*) | à chaque `push` sur n'importe quelle branche et à chaque pull request | `uv sync --locked`, puis `ruff check`, `ruff format --check` et `pytest` sur une machine Linux neuve |
 | `refresh.yml` (*refresh data*) | chaque jour à **05:17 UTC** (06:17 à Paris en hiver), ou à la main avec *Run workflow* | lance `python -m wildfire_pipeline.pipeline weather --source api --days 10`, puis commite `data/processed/sites_daily.parquet` au nom de `github-actions[bot]` seulement si la table a changé |
+| `retrain.yml` (*weekly retraining*) | chaque lundi à **04:43 UTC**, ou à la main | télécharge le fichier Kaggle, reconstruit les séquences, réentraîne toute la grille de classifieurs avec MLflow et affiche leurs métriques dans le résumé de l'exécution (rien n'est commité) |
 
 Où voir les résultats :
 
@@ -311,12 +312,17 @@ src/wildfire_pipeline/ingest.py      copie figée, Kaggle ou API gridMET
 src/wildfire_pipeline/validate.py    schémas pandera
 src/wildfire_pipeline/pipeline.py    commande unique du pipeline
 src/wildfire_pipeline/freeze.py      refaire les copies figées
+src/wildfire_pipeline/kpis.py        indicateurs de temps sec (TP4, partie A)
+src/wildfire_pipeline/features.py    variables, découpage chronologique
+src/wildfire_pipeline/train.py       classification et clustering suivis avec MLflow
+src/wildfire_pipeline/describe_clusters.py  interprétation des clusters (exercice F)
 tests/                               un fichier de tests par module
 notebooks/messy_notebook.ipynb       notebook d'origine, archive pédagogique (imports et chemin corrigés)
 notebooks/exploration.ipynb          exploration utilisant les fonctions du paquet
 data/frozen/                         copies figées versionnées
 data/processed/                      résultats régénérables ; seul sites_daily.parquet est versionné (TP3)
 .github/workflows/                   tests.yml, refresh.yml et retrain.yml
+reports/                             captures MLflow, figures des clusters, monitoring.json
 ```
 
 Lancer `uv run jupyter lab`, ouvrir `notebooks/exploration.ipynb` et choisir le kernel Python
@@ -379,6 +385,7 @@ Les dépendances du projet au TP1 sont `pandas` (bornée sous 3, car Evidently a
 supporte pas encore), `pyarrow`, `requests`, `pandera` et `matplotlib`. Le groupe `dev`
 contient `pytest`, `ruff` et `jupyterlab` ; `requires-python = ">=3.11"`.
 `kagglehub` a été ajouté au TP2 (téléchargement du fichier Kaggle).
+`scikit-learn`, `mlflow`, `streamlit` et `evidently` ont été ajoutés au TP4.
 
 ### Question 3 : pourquoi `path.parent / data_dir` ?
 
@@ -619,6 +626,285 @@ version courante. La seule vraie solution est de **révoquer la clé et d'en cr�
 nouvelle** chez le fournisseur (pour Kaggle : *Settings > API > Expire token*), puis de la
 placer dans `.env` et dans les secrets GitHub. Réécrire l'historique ne suffit pas : la clé a
 pu être copiée entre-temps.
+
+## TP4 : trois produits à partir du pipeline
+
+```bash
+uv run python -m wildfire_pipeline.train classify        # classifieur « départ de feu »
+uv run python -m wildfire_pipeline.train cluster         # types de temps (k-means, mélange gaussien)
+uv run python -m wildfire_pipeline.describe_clusters     # exercice F : figures dans reports/
+uv run mlflow ui --backend-store-uri sqlite:///mlflow.db # http://127.0.0.1:5000
+```
+
+Ces commandes lisent `data/processed/sequences.parquet` construit **à partir du fichier
+complet** (`pipeline sequences --source kaggle`). `mlflow.db`, `mlruns/` et `mlartifacts/`
+sont ignorés par Git : ce sont des résultats régénérables. Captures de l'interface MLflow dans
+`reports/` : `mlflow_ignition_charts.png` (comparaison des runs de classification),
+`mlflow_ignition_runs.png` (liste des runs, avec les versions 1 et 2 du modèle enregistré),
+`mlflow_registered_classifier.png`, `mlflow_fire_weather_charts.png` (runs de clustering) et
+`mlflow_registered_clusters.png`.
+
+![Comparaison des runs de classification dans MLflow](reports/mlflow_ignition_charts.png)
+
+### Partie A : KPIs (`kpis.py`, `tests/test_kpis.py`)
+
+Un projet de classification n'a pas de tableau d'indicateurs à proprement parler, mais
+l'application montre la météo du jour des 8 sites : ses chiffres doivent avoir une définition
+unique et testée.
+
+| KPI | Définition |
+| --- | --- |
+| `days_since_rain` | jours secs (pluie < 1 mm) consécutifs jusqu'au dernier jour disponible ; une pluie inconnue arrête le compte |
+| `longest_dry_spell` | plus grand nombre de jours secs consécutifs par site ; un jour manquant interrompt la série |
+| `fire_weather_summary` | dernier jour de chaque site : température max, humidité min, vent, déficit de vapeur, humidité du bois 100 h, ERC, pluie des 30 derniers jours (inconnue si un jour manque), jours sans pluie |
+| `ignition_rate_by_month` | part des séquences avec feu, par mois du jour de référence, avec l'avertissement d'échantillonnage |
+
+Sur la table du 9 décembre 2026 : Bend est sans pluie depuis **9 jours** ; la plus longue
+sécheresse depuis le 1er septembre 2025 est celle de **Paradise : 97 jours** (Santa Rosa 96,
+Redding 73). Sur la table complète, la part de séquences avec feu varie peu selon le mois
+(0,23 à 0,33).
+
+**Question 1 (adaptée).** Mes données sont déjà des **jours** gridMET : je ne regroupe pas
+d'heures, donc mon code ne choisit pas de fuseau. Le problème du TP existe pourtant chez moi
+sous une autre forme : le jour d'un départ de feu (date de découverte, en heure locale) et le
+jour météo gridMET ne coïncident pas toujours. Un feu découvert tard le soir peut avoir démarré
+la veille, et la météo « du jour » peut décrire en partie le lendemain. C'est une des raisons
+d'utiliser surtout les **jours précédents** (moyennes sur 7 et 30 jours), moins sensibles à un
+décalage d'un jour.
+
+**Question 2 (adaptée).** Un jour manquant fausse surtout les **sommes et les comptes** : la
+pluie cumulée sur 30 jours serait sous-estimée, `days_since_rain` relierait deux périodes
+sèches séparées par un jour inconnu. C'est pourquoi `rain_30d_mm` devient inconnu et une pluie
+inconnue arrête le compte (`test_summary_rain_is_unknown_when_a_day_is_missing`,
+`test_unknown_rain_ends_the_dry_spell`). Les **moyennes** (température, ERC du dernier jour)
+bougent à peine.
+
+**Question 3 (adaptée).** Mon indicateur trompeur est la **part de séquences avec feu**. Ce
+n'est pas « la probabilité qu'un feu démarre » : les jours sans feu ont été tirés par les
+auteurs du jeu, et cette part passe de 10 % en 2014 à 86 % en 2024 pour cette seule raison.
+L'avertissement est écrit **sous le graphique** de l'application, dans la docstring de
+`ignition_rate_by_month` et dans `fire_weather_summary`.
+
+**Exercice A (adapté).** Les tests couvrent les cas limites de chaque KPI : un site toujours
+humide a une sécheresse de 0 jour ; un jour manquant au milieu d'une période sèche la coupe en
+deux (`test_longest_dry_spell_counts_consecutive_days_only`) ; le résumé lit bien le dernier
+jour et 30 jours de pluie.
+
+**Exercice B.** Mon KPI : `longest_dry_spell(daily)`, la plus longue série de jours secs par
+site, avec le test `test_longest_dry_spell_counts_consecutive_days_only`. Pour un service de
+prévention des feux, une longue période sans pluie assèche le bois mort et prépare les grands
+feux.
+
+### Partie B : classifieur suivi avec MLflow (`features.py`, `train.py`)
+
+Découpage chronologique (`features.time_split`), jamais aléatoire :
+
+| Partie | Jours de référence | Séquences | Part de feux |
+| --- | --- | --- | --- |
+| apprentissage | 1er mars 2014 → 1er décembre 2021 | 106 182 | 20,4 % |
+| (purge de 30 jours) | décembre 2021 | — | — |
+| test (choix du modèle) | 2022-2023 | 14 832 | 50,0 % |
+| données nouvelles (TP6) | 2024 → mars 2025 | 4 855 | 85,5 % |
+
+Les 30 derniers jours avant le test sont retirés de l'apprentissage : une séquence de
+décembre 2021 utilise des jours qui chevauchent ceux d'une séquence de janvier 2022 au même
+endroit (`test_time_split_purges_the_last_30_days_before_the_test`). Le modèle est choisi sur
+la **ROC-AUC**, qui ne dépend pas de la part de feux ; la PR-AUC est donnée à côté (hasard =
+part de feux du test, 0,50). Les modèles utilisent `class_weight="balanced"`.
+
+**Question 4.** L'équivalent de `mean_mw` du jour serait **l'étiquette des jours 60 à 74**, ou
+toute variable calculée sur ces jours (la météo du lendemain du départ, l'ERC après le feu) :
+pendant un feu, la météo locale porte sa trace. Le modèle « prédirait » parfaitement, mais au
+matin du jour de référence ces jours n'existent pas encore : modèle parfait et inutilisable.
+C'est une **fuite de données** (*data leakage*, fuite de la cible). Deux protections :
+`build_sequences` n'utilise que les jours 30 à 60
+(`test_no_information_from_after_the_reference_day_enters_the_features`), et le schéma strict
+refuse toute colonne non prévue. La position et la date sont aussi exclues des variables
+(`test_no_place_or_date_among_the_features`) : avec un échantillonnage qui dépend de l'année,
+la date seule « prédirait » le feu.
+
+**Question 5.** Les séquences voisines se ressemblent beaucoup : même vague de chaleur, même
+région, et des séquences qui partagent jusqu'à 29 jours de météo. Avec un tirage aléatoire, le
+modèle verrait dans l'apprentissage la séquence du 14 août d'un lieu et serait testé sur celle
+du 15 août du lieu voisin : il « reconnaîtrait » l'épisode au lieu de prédire, et le score
+serait surestimé. En production on prédit toujours un jour jamais vu : seul un découpage
+chronologique (avec la purge) reproduit cette situation.
+
+**Question 6 (adaptée).** Il n'y a pas de seuil pour définir la cible ici (le feu a eu lieu ou
+non). Ce qui fuirait si on le calculait sur toutes les données : la **standardisation**
+(moyennes et écarts-types appris sur la période de test) et la **pondération des classes**
+(part de feux du test, 50 % au lieu de 20 %). Le `Pipeline` apprend `StandardScaler` et les
+poids sur l'apprentissage seulement, et les sauvegarde avec le modèle.
+
+**Le cas de la période de test.** Le choix des années de test change tout : en 2024-2025 la
+part de feux est de 85,5 % (sur 2025 seul, presque une seule classe). La précision y serait
+excellente pour n'importe quel modèle qui dit « feu » ; F1 et PR-AUC ne seraient pas
+comparables à ceux de 2022-2023. `time_split` refuse une période d'une seule classe
+(`test_time_split_refuses_a_period_with_one_class`), et la ROC-AUC sert de critère.
+
+**Exercice C.** `tests/test_features.py` : ordre des trois périodes, purge de 30 jours, refus
+d'une période d'une seule classe ou de dates dans le mauvais ordre, absence de lieu et de date
+parmi les variables, description d'une période.
+
+**Lecture de `run_classification`.** Un run commence au `with mlflow.start_run(...)` et se
+termine à la sortie du bloc. On y enregistre les **paramètres** (`log_params` : modèle,
+hyperparamètres, dates et tailles des périodes, part de feux, nombre de variables), les
+**métriques** (`log_metrics` : ROC-AUC, PR-AUC, F1, précision, rappel), la **matrice de
+confusion** (`log_figure`) et le **modèle** (`log_model`, au format skops avec une liste de
+types de confiance). Le modèle est un `Pipeline` qui contient le `StandardScaler` : charger le
+modèle redonne exactement le même prétraitement.
+
+Résultats (test 2022-2023, 14 832 séquences, 50 % de feux) :
+
+| Modèle | Paramètres | ROC-AUC | PR-AUC | F1 | Précision | Rappel |
+| --- | --- | --- | --- | --- | --- | --- |
+| baseline | `strategy=prior` | 0,500 | 0,500 | 0,000 | 0,000 | 0,000 |
+| logistic_regression | C = 0,1 | **0,654** | **0,630** | 0,645 | 0,597 | 0,703 |
+| logistic_regression | C = 10 | 0,654 | 0,629 | 0,646 | 0,597 | 0,704 |
+| random_forest | profondeur 15, 50 par feuille | 0,644 | 0,621 | 0,606 | 0,596 | 0,616 |
+| random_forest | profondeur 6, 200 par feuille | 0,645 | 0,620 | 0,657 | 0,588 | 0,744 |
+| hist_gradient_boosting | réglages du projet d'origine (200 itérations) | 0,642 | 0,620 | 0,625 | 0,594 | 0,659 |
+| hist_gradient_boosting | 800 itérations, 127 feuilles | 0,633 | 0,616 | 0,554 | 0,605 | 0,511 |
+| k_neighbors (ex. D) | k = 50 uniforme | 0,617 | 0,602 | 0,069 | 0,785 | 0,036 |
+| k_neighbors (ex. D) | k = 200 pondéré par la distance | 0,632 | 0,617 | 0,038 | 0,818 | 0,019 |
+
+Modèle enregistré : `ignition-classifier`, **régression logistique C = 0,1** (ROC-AUC 0,654).
+Les modèles non linéaires ne font pas mieux. Dans le projet d'origine, avec un découpage par
+mois tirés au hasard (tous les jours d'un mois du même côté), nous obtenions des ROC-AUC de
+0,635 (régression logistique) à 0,652 (forêt aléatoire) : le découpage chronologique, plus
+honnête, donne le même ordre de grandeur, et l'estimation d'origine tient.
+
+**Question 7.** La baseline sert de **point de référence** : elle donne la même probabilité à
+toutes les séquences (ROC-AUC 0,5, PR-AUC = part de feux). Un modèle ne vaut que par son
+écart avec elle. La garder dans MLflow prouve que les autres apprennent quelque chose, et sert
+de garde-fou : une ROC-AUC de 0,52 ne serait pas mieux que le hasard.
+
+**Question 8 (adaptée).** Ici la ROC-AUC n'est que de **0,65** : le problème est **difficile**.
+Par permutation sur le test, les variables qui comptent le plus sont l'humidité du bois mort
+`fm1000` (perte de ROC-AUC 0,11), la température minimale moyenne sur 30 jours (0,09) et
+l'ERC moyen sur 30 jours (0,09) ; seule, la meilleure variable (`dry_days_30d`) atteint 0,62.
+Toutes décrivent la **sécheresse du combustible** : la météo dit si un feu *peut* démarrer,
+pas s'il *va* démarrer (il faut une source d'ignition, foudre ou activité humaine, absente des
+données). Les coefficients de la régression logistique sont trompeurs (ERC du jour −0,82, ERC
+sur 30 jours +0,55) car ces variables sont très corrélées. Questions plus utiles avec les
+mêmes données : prédire si le feu **deviendra grand** (surface brûlée), ou classer les
+**jours** d'un même lieu (quel jour de l'été est le plus dangereux), plutôt que des lieux et
+des années échantillonnés différemment.
+
+**Question 9.** Dans trois mois, un nouveau fichier Kaggle (ou d'autres dates dans
+`config.toml`) donnera d'autres périodes et une autre part de feux. Ces paramètres disent
+**sur quelles données** chaque score a été obtenu : ils permettent de reproduire le run, de
+savoir si deux runs sont comparables (même période de test, même part de feux) et de
+comprendre une baisse de score (données différentes plutôt que modèle moins bon).
+
+**Exercice D.** Famille `k_neighbors` ajoutée (k = 50 uniforme, k = 200 pondéré par la
+distance). Ses structures de recherche (`KDTree`, `EuclideanDistance64`) ont dû être ajoutées à
+`TRUSTED_TYPES`, sinon `log_model` refuse de les sauvegarder. Les KNN classent moins bien
+(ROC-AUC 0,62-0,63) et, avec le seuil de 0,5 sur une part de feux de 20 % à l'apprentissage, ne
+prédisent presque jamais « feu » (rappel 0,02-0,04 : `class_weight` n'existe pas pour eux). La
+deuxième exécution enregistre une **version 2** de `ignition-classifier` : même famille
+(régression logistique C = 0,1), mêmes scores, mais **pas le même run** (`3a93e713…` pour la v2,
+`ebe77917…` pour la v1). Chaque exécution crée de nouveaux runs ; le registre garde la trace de
+chaque version et de son run d'origine.
+
+**Exercice E.** Chaque run contient `confusion_matrix.png` (onglet *Artifacts*), créé avec
+`ConfusionMatrixDisplay.from_predictions` puis `mlflow.log_figure`.
+
+### Partie C : clustering suivi de la même façon
+
+Le clustering porte sur 10 variables qui décrivent le **type de temps** des jours précédents
+(`pr_sum7d`, `pr_sum30d`, `dry_days_30d`, `tmmx`, `rmin`, `vpd`, `vs`, `fm100`, `fm1000`,
+`erc`), jamais sur l'étiquette. Les cumuls de pluie passent par `log1p` (très asymétriques),
+puis tout est standardisé dans un seul `Pipeline`
+(`test_clustering_pipeline_handles_a_constant_column_and_zero_rain`).
+
+| Algorithme | k | Silhouette | Davies-Bouldin | Stabilité (ARI) | Plus petit groupe |
+| --- | --- | --- | --- | --- | --- |
+| kmeans | 2 | **0,344** | 1,088 | 0,999 | 45,0 % |
+| kmeans | 3 | 0,233 | 1,429 | 0,988 | 27,6 % |
+| kmeans | 4 | 0,195 | 1,600 | 0,969 | 19,9 % |
+| kmeans | 5 | 0,181 | 1,567 | 0,957 | 15,7 % |
+| kmeans | 6 | 0,169 | 1,600 | 0,977 | 13,0 % |
+| kmeans | 7 | 0,169 | 1,563 | 0,991 | 8,6 % |
+| kmeans | 8 | 0,165 | 1,535 | 0,984 | 8,0 % |
+| gaussian_mixture | 2 | 0,342 | 1,081 | 0,999 | 42,6 % |
+| gaussian_mixture | 3 | 0,223 | 1,445 | 0,993 | 25,9 % |
+| gaussian_mixture | 4 | 0,117 | 2,192 | 0,999 | 16,4 % |
+| gaussian_mixture | 5 | 0,121 | 1,994 | 0,991 | 15,7 % |
+| gaussian_mixture | 6 | 0,116 | 1,951 | **0,821** | 11,8 % |
+| gaussian_mixture | 7 | 0,097 | 2,044 | 0,912 | 8,5 % |
+| gaussian_mixture | 8 | 0,085 | 2,144 | **0,723** | 8,1 % |
+
+`choose_clustering` retire les runs instables (ARI < 0,9), ceux dont un groupe fait moins de
+5 %, et ceux à moins de **3 groupes** (k = 2 ne fait que séparer « sec » et « humide »), puis
+prend la meilleure silhouette. Modèle enregistré : `fire-weather-clusters`, **k-means k = 3**
+(silhouette 0,233, stabilité 0,988).
+
+**Question 10.**
+- **Silhouette** (de −1 à 1, **élevée** = mieux) : chaque séquence est-elle plus proche de son
+  groupe que du groupe voisin ?
+- **Davies-Bouldin** (≥ 0, **faible** = mieux) : dispersion interne des groupes rapportée à la
+  distance entre leurs centres.
+- **Stabilité ARI** (**élevée**, 1 = mêmes groupes) : les groupes survivent-ils à un autre
+  point de départ ?
+- **Taille du plus petit groupe** (**pas trop petite**) : un groupe de quelques séquences
+  décrit des anomalies, pas un type de temps.
+
+**Question 11.** Une stabilité de 0,4 signifie qu'avec une autre graine, l'algorithme range
+les séquences dans des groupes très différents : les groupes sont un **artefact de
+l'initialisation**. Un rapport qui décrit « le groupe 3 » décrirait un groupe qui n'existerait
+plus au prochain calcul. La silhouette ne note qu'**une** exécution. Ici, le mélange gaussien
+à k = 6 (0,82) et k = 8 (0,72) est dans ce cas.
+
+**Question 12.** Non. La silhouette préfère les découpages grossiers : k = 2 (0,344) sépare
+seulement « temps sec » et « temps humide », ce que la pluie seule dit déjà. Un découpage plus
+fin, moins bien noté, peut être plus utile. Les métriques servent à **éliminer** les mauvais
+candidats ; le **choix final revient à la personne qui connaît le métier et l'usage** (ici un
+service de prévention des feux, avec l'analyste). C'est pourquoi j'ai imposé au moins 3
+groupes.
+
+**Exercice F : que sont les clusters ?** (`describe_clusters.py`, figures
+`reports/clusters_registered.png`, `reports/clusters_k3.png` et `reports/clusters_k6.png`)
+
+*k = 3 (modèle enregistré)*, moyennes en unités d'origine sur l'apprentissage :
+
+| Cluster | Part | Pluie 30 j | T max | Humidité min | ERC | Été | Part de feux | Nom proposé |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | 33 % | 104 mm | 15,3 °C | 49 % | 21 | 15 % | 10 % | **Humide** |
+| 0 | 39 % | 37 mm | 21,7 °C | 30 % | 43 | 30 % | 25 % | **Sec modéré** |
+| 2 | 28 % | 8 mm | 30,2 °C | 16 % | 76 | 57 % | 26 % | **Chaud et très sec** |
+
+![Profils des trois types de temps](reports/clusters_registered.png)
+
+La part de feux n'a été regardée **qu'après** avoir nommé les groupes : elle est 2,5 fois plus
+faible par temps humide.
+
+*k = 6 (run k-means k = 6)* : il coupe chaque type en deux selon la température. Par
+exemple « humide et froid » (10 °C, 60 % d'humidité, presque jamais en été, 6 % de feux) et
+« humide et doux » (22 °C, surtout printemps et été, 13 % de feux), ou « canicule » (33 °C,
+ERC 83, 65 % en été) et « sec et chaud » (27 °C, ERC 52).
+
+**Choix pour un service de prévention : k = 3.** Les trois groupes sont stables (ARI 0,99,
+plus petit groupe 28 %), faciles à nommer et ordonnés comme une échelle de danger. k = 6 ajoute
+surtout la saison, que le service connaît déjà par le calendrier.
+
+**Exercice G.** `run_clustering` compare `kmeans` et `gaussian_mixture` (covariance
+diagonale), avec un paramètre `model` journalisé et des noms de run `kmeans_k3`,
+`gaussian_mixture_k3`… Le mélange gaussien donne des résultats proches jusqu'à k = 3, puis
+devient instable. Certains algorithmes (`AgglomerativeClustering`, DBSCAN) n'ont **pas de
+`predict`** : ils n'étiquettent que les séquences vues à l'apprentissage. Pour ranger **le jour
+d'aujourd'hui** d'un site dans un type de temps, il faudrait tout réentraîner (groupes et
+numéros pouvant changer) ou ajouter un second modèle (plus proche centroïde, classifieur
+entraîné sur les étiquettes). Les deux algorithmes retenus ont un `predict`, ce que
+l'application utilise.
+
+**Réentraînement hebdomadaire (option du TP3 pour un projet de classification).** Le workflow
+`retrain.yml` refait chaque lundi toute la chaîne sur une machine neuve : téléchargement du
+fichier Kaggle, `pipeline sequences --source kaggle`, `train classify`, puis le tableau des
+métriques de chaque run dans le résumé de l'exécution. Il ne commite rien : il prouve que les
+résultats ci-dessus se reproduisent à partir du seul dépôt. Premier lancement à la main
+([exécution 48988028426](https://github.com/andriantsoa777/wildfire-pipeline/actions/runs/48988028426), 2 min 8 s) : 126 442 séquences, et le même
+choix, une régression logistique à ROC-AUC 0,654.
 
 ## Rappel TP0 : `.gitignore`
 

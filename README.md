@@ -179,6 +179,42 @@ INFO validate: sequences table is valid
 INFO save: 126442 rows written to .../data/processed/sequences.parquet
 ```
 
+## Automatisation (TP3)
+
+Deux workflows GitHub Actions, dans `.github/workflows/` :
+
+| Workflow | Quand | Ce qu'il fait |
+| --- | --- | --- |
+| `tests.yml` (*tests*) | à chaque `push` sur n'importe quelle branche et à chaque pull request | `uv sync --locked`, puis `ruff check`, `ruff format --check` et `pytest` sur une machine Linux neuve |
+| `refresh.yml` (*refresh data*) | chaque jour à **05:17 UTC** (06:17 à Paris en hiver), ou à la main avec *Run workflow* | lance `python -m wildfire_pipeline.pipeline weather --source api --days 10`, puis commite `data/processed/sites_daily.parquet` au nom de `github-actions[bot]` seulement si la table a changé |
+
+Où voir les résultats :
+
+- le badge *tests* en haut de ce README (vert = la dernière exécution sur `main` passe) ;
+- l'onglet **Actions** du dépôt GitHub : chaque exécution, chaque étape et son journal ;
+- l'historique des commits : les commits `Refresh data AAAA-MM-JJ` viennent du workflow
+  quotidien ; en cas d'échec (validation, API indisponible), GitHub envoie un e-mail et rien
+  n'est enregistré.
+
+Le fichier Kaggle ne change pas : la table d'apprentissage n'a pas besoin d'être rafraîchie
+(le TP l'autorise pour un projet de classification). Ce qui change chaque jour, c'est la
+**météo des sites surveillés**, sur laquelle l'application calcule le risque du jour : c'est
+elle que rafraîchit le workflow planifié. `data/processed/sites_daily.parquet` (110 Ko) est
+donc versionné (exception dans `.gitignore`). Après une exécution planifiée, faire `git pull`
+avant de travailler (ou `git pull --rebase` si un `push` est refusé).
+
+Les modifications passent par une branche et une pull request : le check *tests* doit être
+vert avant la fusion dans `main`.
+
+### Clés d'API
+
+Aucune clé n'est nécessaire : gridMET est public et `kagglehub` télécharge ce jeu Kaggle
+public sans compte. Si une source en demandait une (par exemple l'API Kaggle pour un jeu
+privé) : la mettre dans `.env` (ignoré par Git, comme `kaggle.json`) sous la forme
+`KAGGLE_KEY=...`, lancer avec `uv run --env-file .env python ...`, et sur GitHub la déclarer
+dans *Settings > Secrets and variables > Actions*. Le code lit `os.environ` et s'arrête avec un
+message clair si la variable manque.
+
 ## Construire la table d'apprentissage à la main (TP1)
 
 Depuis la racine, avec les fonctions du paquet (macOS/Linux) :
@@ -243,6 +279,7 @@ manquante. Une ligne Kaggle a été comparée à l'API pour le même lieu et le 
 valeurs. `transform.site_features` calcule ensuite, pour chaque site et chaque jour qui a ses
 30 jours précédents sans trou, **exactement les 46 variables de l'apprentissage**
 (`test_site_features_are_the_features_of_training`).
+Les jours où la température minimale dépasse la maximale sont retirés (TP3, exercice A).
 
 ## Vérifications
 
@@ -278,6 +315,8 @@ tests/                               un fichier de tests par module
 notebooks/messy_notebook.ipynb       notebook d'origine, archive pédagogique (imports et chemin corrigés)
 notebooks/exploration.ipynb          exploration utilisant les fonctions du paquet
 data/frozen/                         copies figées versionnées
+data/processed/                      résultats régénérables ; seul sites_daily.parquet est versionné (TP3)
+.github/workflows/                   tests.yml, refresh.yml et retrain.yml
 ```
 
 Lancer `uv run jupyter lab`, ouvrir `notebooks/exploration.ipynb` et choisir le kernel Python
@@ -484,6 +523,102 @@ après le nettoyage, avant qu'elle soit écrite
 (`test_missing_code_left_in_the_sequences_is_rejected`). Une troisième erreur évitée de
 justesse à l'époque (une pluie inconnue comptée comme jour sec, car `NaN < 1` vaut `False`)
 est couverte par `test_missing_rain_is_not_counted_as_a_dry_day`.
+
+## TP3 : réponses
+
+### Question 1 : pourquoi `uv sync --locked` sur un serveur ?
+
+Sur le serveur, personne ne regarde ce qui s'installe. Sans `--locked`, uv pourrait résoudre
+de nouvelles versions : le serveur testerait d'autres paquets que ceux de mon ordinateur, et un
+test vert ne prouverait plus rien sur le code livré. Avec `--locked`, un `uv.lock`
+désynchronisé de `pyproject.toml` fait échouer l'exécution tout de suite. L'environnement est
+le même sur toutes les machines, aujourd'hui comme dans six mois.
+
+### Question 2 : ce que la machine GitHub aurait révélé dans le notebook
+
+1. Le **chemin absolu** `/Users/nirinaandriantsoa/.cache/kagglehub/...` : le fichier n'existe
+   pas sur la machine Linux, la lecture échoue immédiatement.
+2. **`import seaborn`** non déclaré : la machine n'installe que ce que listent
+   `pyproject.toml` et `uv.lock`, d'où `ModuleNotFoundError`.
+
+Plus généralement, le fichier de 1,1 Go téléchargé à la main et l'ordre d'exécution des
+cellules n'existent pas sur une machine neuve.
+
+### Question 3 : qu'est-ce qui a protégé `main` ?
+
+Le workflow *tests*, lancé automatiquement par le `push` et par la pull request. Dans la
+[PR #1](https://github.com/andriantsoa777/wildfire-pipeline/pull/1), remplacer `.mean(axis=1)` par `.max(axis=1)` dans `weather_features` a
+fait échouer `test_weather_features_averages_the_history` (`assert np.float64(59.0) == 56.0 ± 5.6e-05`, 1 test en échec sur 40, [exécution 48986643468](https://github.com/andriantsoa777/wildfire-pipeline/actions/runs/48986643468)). La PR affichait une
+croix rouge : l'erreur est restée sur la branche `try-max` et n'a été fusionnée qu'après le
+retour à la moyenne (check vert).
+
+**Exercice A** ([PR #2](https://github.com/andriantsoa777/wildfire-pipeline/pull/2)) : `clean_gridmet` retire désormais les jours où la
+température minimale dépasse la maximale (physiquement impossible : erreur d'interpolation ou
+de saisie), avec le test `test_clean_gridmet_drops_days_with_minimum_above_maximum`. Un tel
+jour devient un jour manquant : la complétude du TP6 le compte, et `site_features` ne
+l'utilise pas. Dans le fichier Kaggle, une seule des 126 442 séquences a ce défaut au jour de
+référence.
+
+### Question 4 : relancer 10 jours chaque jour
+
+C'est l'**idempotence** construite au TP2 : `merge_with_existing` garde la dernière ligne de
+chaque `(site, date)`, donc un jour déjà présent est remplacé, pas dupliqué. On prend 10 jours
+plutôt qu'un car (1) gridMET corrige ses jours récents (version *early* puis *provisional*) et
+on récupère ces corrections ; (2) le jour le plus récent arrive avec 1 à 2 jours de retard ;
+(3) si une exécution échoue ou si le serveur gridMET est en panne un jour, les suivantes
+rattrapent le trou automatiquement.
+
+### Question 5 : « No new data. » plutôt qu'un commit vide
+
+Le premier lancement à la main ([exécution 48986918635](https://github.com/andriantsoa777/wildfire-pipeline/actions/runs/48986918635)) a ajouté le 10 décembre (3 728 lignes) et commité `Refresh data 2026-12-12` ; le second, lancé juste après ([exécution 48987125137](https://github.com/andriantsoa777/wildfire-pipeline/actions/runs/48987125137)), a affiché `No new data.` sans commit. Un commit par jour sans changement pollue l'historique (on ne voit plus quand les
+données ont vraiment changé), alourdit le dépôt, oblige à faire `git pull` pour rien et
+provoque des `push` refusés. Un commit n'apparaît que lorsque les données changent.
+
+### Question 6 : pourquoi Git ne convient pas aux grosses données
+
+1. Git garde **toutes les versions** de chaque fichier binaire : le fichier Kaggle (1,1 Go)
+   dépasse déjà la limite de GitHub (100 Mo par fichier), et une table modifiée chaque jour
+   ferait grossir le dépôt et le temps de `clone` sans fin.
+2. Git ne sait ni comparer ni fusionner des binaires, et il n'est pas fait pour des écritures
+   fréquentes et concurrentes : conflits et `push` refusés.
+
+On stocke alors les données dans un stockage objet (S3, GCS, MinIO) ou une base, et on ne
+versionne dans Git que le code et une référence aux données (DVC, Git LFS, ou une table
+versionnée comme Delta Lake ou Iceberg). C'est ce que fait déjà ce projet pour le fichier
+Kaggle : seul son identifiant est dans `config.toml`.
+
+### Exercice B : échec de validation la nuit
+
+Sur la branche `break-validation`, la plage de `erc` dans le schéma brut de gridMET a été
+réduite à `in_range(0, 20)`. Le workflow *refresh data* lancé sur cette branche a échoué
+([exécution](https://github.com/andriantsoa777/wildfire-pipeline/actions/runs/48987371396)) avec :
+
+```text
+INFO ingest: 72 gridMET rows for 8 sites (source=api)
+ERROR validation failed, nothing was saved. 45 problem(s), first ones:
+   erc in_range(0, 20)          28.0
+   erc in_range(0, 20)          22.0
+```
+
+Le pipeline a quitté avec le code 1 avant l'écriture et l'étape de commit a été sautée
+(*skipped*) : **rien n'a été enregistré ni commité**, la table de `main` est restée intacte. La branche a ensuite été supprimée.
+
+### Exercice C : un secret dans le journal
+
+Un secret `DEMO_API_KEY` de 6 caractères a été créé dans le dépôt. Avec
+`print(len(os.environ['DEMO_API_KEY']))`, le journal affiche `6` ; avec
+`echo $DEMO_API_KEY`, il affiche `***` ([exécution](https://github.com/andriantsoa777/wildfire-pipeline/actions/runs/48987655756)) : GitHub masque la valeur des
+secrets dans les journaux. L'étape a été testée sur une branche temporaire, puis retirée.
+
+### Question 7 : une clé commitée puis supprimée
+
+Le commit qui contenait la clé reste dans l'historique : n'importe qui peut le consulter
+(`git log -p`, la page du commit sur GitHub, les clones et les forks), et des robots
+parcourent les dépôts publics en quelques minutes. Supprimer le fichier ne retire que la
+version courante. La seule vraie solution est de **révoquer la clé et d'en créer une
+nouvelle** chez le fournisseur (pour Kaggle : *Settings > API > Expire token*), puis de la
+placer dans `.env` et dans les secrets GitHub. Réécrire l'historique ne suffit pas : la clé a
+pu être copiée entre-temps.
 
 ## Rappel TP0 : `.gitignore`
 

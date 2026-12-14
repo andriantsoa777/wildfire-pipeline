@@ -1,9 +1,9 @@
 {
-  "generated_at": "2026-12-13T20:00:09+00:00",
-  "rows": 3736,
+  "generated_at": "2026-12-14T22:47:56+00:00",
+  "rows": 3744,
   "freshness": {
-    "last_date": "2026-12-11",
-    "age_hours": 44.0,
+    "last_date": "2026-12-12",
+    "age_hours": 46.8,
     "ok": true
   },
   "completeness": {
@@ -14,41 +14,41 @@
     "ok": true
   },
   "reference_period": [
-    "2025-11-12",
-    "2025-12-11"
+    "2025-11-13",
+    "2025-12-12"
   ],
   "current_period": [
-    "2026-11-12",
-    "2026-12-11"
+    "2026-11-13",
+    "2026-12-12"
   ],
   "drift": {
     "tmmx": {
-      "score": 0.1913,
+      "score": 0.2352,
       "threshold": 0.1,
       "drifted": true
     },
     "rmin": {
-      "score": 0.157,
+      "score": 0.1693,
       "threshold": 0.1,
       "drifted": true
     },
     "vs": {
-      "score": 0.4797,
+      "score": 0.4976,
       "threshold": 0.1,
       "drifted": true
     },
     "vpd": {
-      "score": 0.2012,
+      "score": 0.2348,
       "threshold": 0.1,
       "drifted": true
     },
     "fm100": {
-      "score": 0.2313,
+      "score": 0.2315,
       "threshold": 0.1,
       "drifted": true
     },
     "erc": {
-      "score": 0.3574,
+      "score": 0.3809,
       "threshold": 0.1,
       "drifted": true
     }
@@ -146,13 +146,13 @@
       "2": 0.325
     },
     "sites_last_year": {
-      "0": 0.2625,
-      "1": 0.7125,
-      "2": 0.025
+      "0": 0.2708,
+      "1": 0.7083,
+      "2": 0.0208
     },
     "sites_recent": {
-      "0": 0.1292,
-      "1": 0.8708
+      "0": 0.1125,
+      "1": 0.8875
     }
   }
 }

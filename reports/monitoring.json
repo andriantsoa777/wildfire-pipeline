@@ -1,54 +1,54 @@
 {
-  "generated_at": "2027-01-01T13:44:48+00:00",
-  "rows": 3888,
+  "generated_at": "2027-01-02T12:19:46+00:00",
+  "rows": 3896,
   "freshness": {
-    "last_date": "2026-12-30",
-    "age_hours": 37.7,
+    "last_date": "2026-12-31",
+    "age_hours": 36.3,
     "ok": true
   },
   "completeness": {
     "sites": 8,
     "expected_site_days": 240,
-    "missing_site_days": 0,
-    "missing_share": 0.0,
-    "ok": true
+    "missing_site_days": 8,
+    "missing_share": 0.0333,
+    "ok": false
   },
   "reference_period": [
-    "2025-12-01",
-    "2025-12-30"
+    "2025-12-02",
+    "2025-12-31"
   ],
   "current_period": [
-    "2026-12-01",
-    "2026-12-30"
+    "2026-12-02",
+    "2026-12-31"
   ],
   "drift": {
     "tmmx": {
-      "score": 0.5013,
+      "score": 0.5406,
       "threshold": 0.1,
       "drifted": true
     },
     "rmin": {
-      "score": 0.2318,
+      "score": 0.2326,
       "threshold": 0.1,
       "drifted": true
     },
     "vs": {
-      "score": 0.1067,
+      "score": 0.1205,
       "threshold": 0.1,
       "drifted": true
     },
     "vpd": {
-      "score": 0.2386,
+      "score": 0.2273,
       "threshold": 0.1,
       "drifted": true
     },
     "fm100": {
-      "score": 0.2916,
+      "score": 0.293,
       "threshold": 0.1,
       "drifted": true
     },
     "erc": {
-      "score": 0.367,
+      "score": 0.3735,
       "threshold": 0.1,
       "drifted": true
     }
